@@ -322,6 +322,9 @@ namespace Resonance
                 if (seconds > 0 && (off < -3 || off > longer)) continue;
                 var l = Best(o);
                 if (l == null || l.Count(x => x.Text != "") < 2) continue;
+                // Singing after the end of the song: the timing was made for a longer version
+                double ends = Convert.ToDouble(d, CultureInfo.InvariantCulture);
+                if (ends > 30 && l.Last(x => x.Text != "").T > ends + 3) continue;
                 string id = string.Join(",", l.Take(8).Select(x => Math.Round(x.T, 1).ToString(CultureInfo.InvariantCulture)));
                 List<Line> had;
                 if (!copies.TryGetValue(id, out had) || (Timed(l) > Timed(had))) copies[id] = l;
@@ -399,7 +402,7 @@ namespace Resonance
                 if (w.Length >= 3 && room > 0.3 && room < 8) r.Add(room / w.Sum(x => x.Length + 1.5));
             }
             if (r.Count < 6) return 0.078;
-            return Math.Max(0.035, Math.Min(0.078, r.OrderBy(x => x).ElementAt(r.Count / 3))); // checked against songs with real word times
+            return Math.Max(0.035, Math.Min(0.09, 1.1 * r.OrderBy(x => x).ElementAt(r.Count / 3))); // fitted to five songs with heard word times
         }
 
         static double Timed(List<Line> l) { return l.Count(x => x.Words != null) / (double)l.Count; }
@@ -627,7 +630,8 @@ namespace Resonance
             {
                 // Every word must have appeared before the next line takes over
                 float lastWord = lead.Max(w => w.Start), limit = (float)Math.Max(0.3, room - 0.35);
-                if (lastWord > limit) foreach (var w in lead) w.Start *= limit / lastWord;
+                // Only the words that would come too late are held back; the others keep their real time.
+                if (lastWord > limit) foreach (var w in lead) w.Start = Math.Min(w.Start, limit);
                 if (!under) foreach (var w in backing) w.Start = Math.Min(w.Start, limit);
                 reveal = Math.Max(0.4f, own.Max(w => w.Start) + 0.2f);
             }
