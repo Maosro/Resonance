@@ -2,6 +2,11 @@
 
 A live wallpaper for Windows 10/11 that reacts to whatever your PC is playing. It sits behind your icons.
 
+## Set up
+
+1. Download this repository and run `build.cmd`. It makes `Resonance.exe` with the compiler built into Windows; nothing else is needed.
+2. Optional, for timing songs by listening: put the CPU build of [whisper.cpp](https://github.com/ggml-org/whisper.cpp/releases) at `speech\program\Release\whisper-cli.exe`, and `ggml-large-v3-turbo-q5_0.bin` from [its models](https://huggingface.co/ggerganov/whisper.cpp) in `speech`. Everything else works without them.
+
 Run `Resonance.exe`. To open its menu, press **Ctrl+Alt+R**, run `Resonance.exe` again, or click its icon by the clock (it may be behind the ^ arrow).
 To turn the wallpaper off or on again quickly, press **Ctrl+Alt+Q**, or choose *Turn off* in the menu. Your normal desktop comes back and nothing is drawn or listened to until you turn it on.
 The Resonance icon on the desktop does the same, and starts the program if it is not running (it is a shortcut to `Resonance.exe --switch`).
