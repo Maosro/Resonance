@@ -40,14 +40,36 @@ namespace Resonance
                     {
                         // Just after a start Windows may not have drawn the icons yet. Fading an empty picture looks like no fade at all.
                         if (Empty(s) && Win.IconCount(l) > 0) { if (!saidEmpty) Log.Write("Icons: not drawn yet, trying again"); saidEmpty = true; }
-                        else { layer.Picture = s; Measure(); fresh = again; again = true; } // the first one is taken twice, in case some icons were still missing
+                        else { layer.Picture = s; Measure(); fresh = true; }
                     } }
                 catch (Exception e) { Log.Write("Icons: " + e.Message); }
                 takenAt = Environment.TickCount; taking = false;
             });
         }
 
-        bool saidEmpty, again;
+        bool saidEmpty;
+
+        // Windows shows blank paper until it has loaded an icon. So after a start, a new icon or a change of logos,
+        // the picture is taken again a few times, in case it caught some of those.
+        static readonly int[] Again = { 2000, 8000, 20000 }; // ms after the picture before
+        int checks;
+        void Recheck() { if (checks > 0) Log.Write("Icons: changed in Windows, taking the picture again"); checks = 0; takenAt = Environment.TickCount; }
+
+        /// <summary>Hears from Windows that icons have changed.</summary>
+        class Ear : NativeWindow
+        {
+            readonly Action heard;
+            public Ear(Action a)
+            {
+                heard = a;
+                CreateHandle(new CreateParams { Parent = (IntPtr)(-3) }); // never on screen
+                var all = new Win.NotifyEntry { Recursive = true };
+                Win.SHChangeNotifyRegister(Handle, 2, 0x08000000 | 0x8000, 0x8001, 1, ref all); // file types changed, a logo changed
+            }
+            protected override void WndProc(ref Message m) { if (m.Msg == 0x8001) heard(); else base.WndProc(ref m); }
+        }
+        readonly Ear ear;
+
         static bool Empty(IconLayer.Shot s)
         {
             int n = 0;
@@ -63,6 +85,7 @@ namespace Resonance
         {
             cfg = c; layer = l;
             ShowNow(); // in case an earlier run was ended while they were hidden
+            ear = new Ear(Recheck);
             timer.Tick += (o, e) => Tick();
             timer.Start();
         }
@@ -124,10 +147,11 @@ namespace Resonance
                         // Only when something may have changed, never just because time has passed: Windows cannot hide the icons
                         // while it is being taken, so a needless one shows up as a delay when leaving.
                         int n = Win.IconCount(List());
-                        bool due = !fresh || (n >= 0 && n != count);
+                        bool added = n >= 0 && n != count, again = checks < Again.Length && Environment.TickCount - takenAt > Again[checks];
+                        bool due = !fresh || added || again;
                         // Keep the picture ready underneath as the mouse nears the edge, so nothing blinks when the real icons go.
                         layer.Alpha = fresh && m.X > Screen.PrimaryScreen.Bounds.X + Leave(Screen.PrimaryScreen.Bounds) / 4 ? 1 : 0;
-                        if (due && !taking && Environment.TickCount - restSince > 600) { count = n; TakeSoon(); }
+                        if (due && !taking && Environment.TickCount - restSince > 600) { count = n; if (added) checks = 0; else if (again) checks++; TakeSoon(); }
                         return;
                     }
                     l = List();
@@ -218,7 +242,7 @@ namespace Resonance
         /// <summary>Leaves the icons alone while the wallpaper is off.</summary>
         public void Pause(bool on)
         {
-            if (!on) { last = Environment.TickCount; fresh = false; timer.Start(); return; }
+            if (!on) { last = Environment.TickCount; fresh = false; checks = 0; timer.Start(); return; }
             timer.Stop(); ShowNow();
             layer.Alpha = 0; shown = 1; want = true; goingIn = false; Go(At.Shown);
         }

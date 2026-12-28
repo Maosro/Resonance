@@ -31,6 +31,8 @@ namespace Resonance
         [DllImport("user32.dll")] public static extern int MapWindowPoints(IntPtr from, IntPtr to, ref RECT r, uint n);
         [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h, int cmd);
         [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+        [StructLayout(LayoutKind.Sequential)] public struct NotifyEntry { public IntPtr Folder; public bool Recursive; } // no folder: everywhere
+        [DllImport("shell32.dll")] public static extern uint SHChangeNotifyRegister(IntPtr h, int sources, int events, uint msg, int n, ref NotifyEntry e);
         [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint f);
         [DllImport("gdi32.dll")] public static extern IntPtr CreateCompatibleDC(IntPtr dc);
         [DllImport("gdi32.dll")] public static extern IntPtr CreateDIBSection(IntPtr dc, int[] info, uint use, out IntPtr bits, IntPtr sec, uint off);
