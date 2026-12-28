@@ -310,7 +310,19 @@ namespace Resonance
                     if (stop) return;
                     if (heard.Count > first) Log.Write("Listening: " + (heard.Count - first) + " more words found by listening again to parts that were missed");
                     double match = 0, guessed = 0;
+                    List<double> places = null; var order = plain != null ? Reorder(plain, heard, guide, out places) : null;
+                    if (order != null)
+                    {
+                        Log.Write("Listening: this recording has its parts in another order than the site, " + order.Count + " lines instead of " + plain.Count);
+                        plain = order; guide = null; // the site's times are of no use then
+                    }
                     var lines = plain != null ? Align(plain, heard, k.Length, out match, out guessed, guide != null ? 0.2 : 0.4) : Written(heard);
+                    if (order != null && lines != null)
+                    {
+                        Place(lines, places); guessed = 0;
+                        try { int more = Lend(lines, heard, Lyrics.Versions(k.Song)); if (more > 0) Log.Write("Listening: " + more + " lines that were missing taken from copies for other versions of the song"); }
+                        catch (Exception e) { Log.Write("Listening: other versions could not be looked up, " + e.Message); }
+                    }
                     Log.Write(string.Format(CultureInfo.InvariantCulture, "Listening: {0} words heard in {1:0} s of work, {2}", heard.Count, (Environment.TickCount - began) / 1000.0,
                         lines == null ? "not clear enough to use" + (plain != null ? " (" + match.ToString("P0") + " matched)" : "") : lines.Count + " lines timed" + (plain != null ? ", " + match.ToString("P0") + " of the words matched" : " from hearing alone")));
                     if (lines != null) foreach (var l in lines) Shift(l, k.Off);
@@ -513,6 +525,15 @@ namespace Resonance
                     again = true; break;
                 }
             }
+            // A word far away from the rest of its line was matched to something else; nobody rests that long inside a line
+            for (int i = 0; i < m; )
+            {
+                int e = i; while (e < m && line[e] == line[i]) e++;
+                var on = Enumerable.Range(i, e - i).Where(k => t[k] >= 0).ToList();
+                for (int q = 1; q < on.Count; q++)
+                    if (t[on[q]] - t[on[q - 1]] > 7) { if (q <= on.Count - q) foreach (int k in on.Take(q)) t[k] = -1; else foreach (int k in on.Skip(q)) t[k] = -1; break; }
+                i = e;
+            }
             matched = t.Count(x => x >= 0) / (double)m;
             if (matched < least) return null;
             var known = t.Select(x => x >= 0).ToArray();
@@ -546,6 +567,139 @@ namespace Resonance
             }
             for (int i = 1; i < res.Count; i++) res[i].T = Math.Max(res[i].T, res[i - 1].T + 0.05);
             return res;
+        }
+
+        // How well two rows of words fit, and how many of them are the same
+        static float Fit(string[] a, string[] b, int from, int n, out int same, bool[] which = null)
+        {
+            var best = new float[a.Length + 1, n + 1]; var hits = new int[a.Length + 1, n + 1];
+            for (int i = 0; i <= a.Length; i++)
+                for (int j = 0; j <= n; j++)
+                {
+                    if (i == 0 || j == 0) { best[i, j] = -0.4f * (i + j); continue; }
+                    double like = Alike(a[i - 1], b[from + j - 1]); bool ok = like >= 0.6;
+                    float s0 = best[i - 1, j - 1] + (ok ? (float)(like * 2 - 0.4) : -0.7f), s1 = best[i - 1, j] - 0.4f, s2 = best[i, j - 1] - 0.4f;
+                    if (s0 >= s1 && s0 >= s2) { best[i, j] = s0; hits[i, j] = hits[i - 1, j - 1] + (ok ? 1 : 0); }
+                    else if (s1 >= s2) { best[i, j] = s1; hits[i, j] = hits[i - 1, j]; } else { best[i, j] = s2; hits[i, j] = hits[i, j - 1]; }
+                }
+            same = hits[a.Length, n];
+            for (int i = a.Length, j = n; which != null && i > 0 && j > 0; )
+            {
+                if (hits[i, j] == hits[i - 1, j] && best[i, j] == best[i - 1, j] - 0.4f) i--;
+                else if (hits[i, j] == hits[i, j - 1] && best[i, j] == best[i, j - 1] - 0.4f) j--;
+                else { which[i - 1] = hits[i, j] > hits[i - 1, j - 1]; i--; j--; }
+            }
+            return best[a.Length, n];
+        }
+
+        /// <summary>
+        /// Radio edits and remixes can have verses and choruses in another order than the words on the site, or leave some out.
+        /// Finds the row of lines that explains best what was heard. Null when the given order is right, or when it is not clear.
+        /// </summary>
+        public static List<string> Reorder(List<string> text, List<Heard> heard, List<Line> guide, out List<double> at)
+        {
+            at = null; if (guide != null && guide.Count != text.Count) guide = null;
+            var b = heard.Select(h => Bare(h.S)).ToArray(); int n = b.Length, m = text.Count;
+            if (n < 30 || m < 6) return null;
+            var a = text.Select(l => l.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries).Select(Bare).Where(w => w != "").ToArray()).ToArray();
+            // best[j]: the first j heard words are explained; by line, so that lines following each other count a little more
+            var best = new float[n + 1]; var last = new int[n + 1]; var ends = new float[n + 1, m]; var from = new int[n + 1, m]; var before = new int[n + 1, m]; var hits = new int[n + 1, m];
+            var known = new Dictionary<string, KeyValuePair<float, int>>();
+            for (int j = 0; j <= n; j++) for (int l = 0; l < m; l++) ends[j, l] = -1e9f;
+            last[0] = -1;
+            for (int j = 1; j <= n; j++)
+            {
+                best[j] = best[j - 1] - 0.3f; last[j] = -1; // a heard word that belongs to no line
+                for (int l = 0; l < m; l++)
+                {
+                    int w = a[l].Length; if (w == 0) continue;
+                    for (int size = Math.Max(1, w - 2 - w / 4); size <= w + 2 && size <= j; size++)
+                    {
+                        int k = j - size; if (heard[j - 1].T - heard[k].T > 14) break;
+                        string id = k + " " + size + " " + string.Join(" ", a[l]); KeyValuePair<float, int> fit;
+                        if (!known.TryGetValue(id, out fit)) { int same; float f = Fit(a[l], b, k, size, out same); known[id] = fit = new KeyValuePair<float, int>(f, same); }
+                        if (fit.Value < Math.Max(w < 3 ? w : 2, w * 0.6)) continue;
+                        float s = best[k] - 0.6f; int prev = last[k];
+                        if (l > 0 && ends[k, l - 1] > s - 0.5f + 0.6f) { s = ends[k, l - 1] - 0.1f; prev = l - 1; }
+                        s += fit.Key;
+                        if (s > ends[j, l]) { ends[j, l] = s; from[j, l] = k; before[j, l] = prev; hits[j, l] = fit.Value; }
+                    }
+                    if (ends[j, l] > best[j]) { best[j] = ends[j, l]; last[j] = l; }
+                }
+            }
+            var row = new List<int>(); var when = new List<double>(); var until = new List<double>(); int explained = 0;
+            for (int j = n, l = last[n]; j > 0; )
+            {
+                if (l < 0) { j--; l = last[j]; continue; }
+                row.Insert(0, l); when.Insert(0, heard[from[j, l]].T); until.Insert(0, heard[j - 1].T); explained += hits[j, l];
+                int k = from[j, l], p = before[j, l]; j = k; l = p;
+            }
+            // The same count for the given order: only words in lines of which most was heard
+            int inOrder, first0 = 0, silent = 0, unsung = 0; var found = new bool[a.Sum(x => x.Length)]; Fit(a.SelectMany(x => x).ToArray(), b, 0, n, out inOrder, found); inOrder = 0;
+            foreach (var x in a) { int c = found.Skip(first0).Take(x.Length).Count(y => y); if (c >= Math.Max(x.Length < 3 ? x.Length : 2, x.Length * 0.6)) inOrder += c; first0 += x.Length; silent = c <= x.Length * 0.2 ? silent + 1 : 0; unsung = Math.Max(unsung, silent); }
+            // Words that were missed also shift the count a little. So either a whole part of the site's words is not sung
+            // where it should be, or the other order explains far more.
+            bool other = explained >= inOrder + n * 0.15 || (unsung >= 3 && explained >= inOrder + Math.Max(5, n * 0.025));
+            if (row.Count < 5 || explained < n * 0.7 || !other) return null;
+            // Where the site is right about a line, it is also believed about the lines just before it that were not made out.
+            var res = new List<string>(); at = new List<double>();
+            for (int i = 0; i < row.Count; i++)
+            {
+                if (guide != null)
+                {
+                    int same = Enumerable.Range(0, m).Where(x => text[x] == text[row[i]]).OrderBy(x => Math.Abs(guide[x].T - when[i])).First();
+                    double by = when[i] - guide[same].T, free = i > 0 ? until[i - 1] + 0.5 : 0; int first = same;
+                    while (Math.Abs(by) < 1.5 && first > 0 && same - first < 4 && guide[first - 1].T + by > free && !row.Skip(Math.Max(0, i - 4)).Take(Math.Min(4, i)).Any(x => text[x] == text[first - 1])) first--;
+                    for (int x = first; x < same; x++) { res.Add(text[x]); at.Add(guide[x].T + by); }
+                }
+                res.Add(text[row[i]]); at.Add(-1);
+            }
+            return res;
+        }
+
+        /// <summary>
+        /// Fills stretches where something was sung but no line is known, from copies made for other versions of the song.
+        /// A copy counts only when it has the lines around the gap at the same distances from each other.
+        /// </summary>
+        public static int Lend(List<Line> lines, List<Heard> heard, List<List<Line>> copies)
+        {
+            int added = 0;
+            Func<string, string, bool> like = (x, y) => Alike(Bare(x), Bare(y)) >= 0.6;
+            for (int i = 1; i < lines.Count; i++)
+            {
+                double free = lines[i - 1].Words.Last().Key + 1, next = lines[i].T;
+                if (next - free < 7 || heard.Count(h => h.T > free && h.T < next - 0.5) < 5) continue;
+                List<Line> best = null; int most = 0;
+                foreach (var c in copies)
+                    foreach (var x in c.Where(y => like(y.Text, lines[i].Text)))
+                    {
+                        double by = next - x.T;
+                        int fits = lines.Count(l => Math.Abs(l.T - next) < 30 && c.Any(y => Math.Abs(y.T + by - l.T) < 0.5 && like(y.Text, l.Text)));
+                        var got = c.Where(y => y.T + by > free && y.T + by < next - 1 && heard.Any(h => Math.Abs(h.T - y.T - by) < 0.6)).Select(y => new Line { T = y.T + by, Text = y.Text }).ToList();
+                        if (fits < 4 || got.Count == 0 || fits + got.Count <= most) continue;
+                        most = fits + got.Count; best = got;
+                    }
+                if (best == null) continue;
+                foreach (var l in best) l.Words = l.Text.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries).Select(w => new KeyValuePair<double, string>(l.T, w)).ToList();
+                var at = lines.Select(l => -1.0).ToList(); at.InsertRange(i, best.Select(l => l.T)); lines.InsertRange(i, best);
+                Place(lines, at); added += best.Count; i += best.Count;
+            }
+            return added;
+        }
+
+        /// <summary>Puts the lines that were not made out where the site has them.</summary>
+        public static void Place(List<Line> lines, List<double> at)
+        {
+            var paces = lines.Where(l => l.Heard >= 0.6 && l.Words.Count >= 3).Select(l => (l.Words.Last().Key - l.Words[0].Key) / l.Words.Take(l.Words.Count - 1).Sum(x => x.Value.Length + 1.5)).OrderBy(x => x).ToList();
+            double usual = paces.Count < 5 ? 0.07 : Math.Max(0.035, Math.Min(0.1, paces[paces.Count / 2]));
+            for (int i = 0; i < lines.Count && i < at.Count; i++)
+            {
+                if (at[i] < 0 || lines[i].Heard >= 0.6) continue;
+                double next = i + 1 < lines.Count ? (at[i + 1] >= 0 && lines[i + 1].Heard < 0.6 ? at[i + 1] : lines[i + 1].T) : at[i] + 5, done = 0;
+                double pace = Math.Min(usual, Math.Max(0.4, next - at[i]) * 0.9 / lines[i].Words.Sum(w => w.Value.Length + 1.5));
+                lines[i].Words = lines[i].Words.Select(w => { double x = at[i] + done * pace; done += w.Value.Length + 1.5; return new KeyValuePair<double, string>(x, w.Value); }).ToList();
+                lines[i].T = at[i]; lines[i].End = lines[i].Words.Last().Key + 0.5;
+            }
         }
 
         /// <summary>Lines made only from what was heard. Null when it was mostly guesswork.</summary>

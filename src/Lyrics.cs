@@ -311,6 +311,13 @@ namespace Resonance
             return pick;
         }
 
+        /// <summary>Every timed copy of a song, also those for longer or shorter versions of it.</summary>
+        public static List<List<Line>> Versions(Track t)
+        {
+            var all = Web.Json(Web.Get("https://lrclib.net/api/search?q=" + Web.Q(t.Title + " " + t.Artist.Split(',', ';')[0].Trim()))) as object[];
+            return all == null ? new List<List<Line>>() : all.Select(o => Parse(Web.At(o, "syncedLyrics") as string)).Where(l => l != null).Select(l => l.Where(x => x.Text != "").ToList()).Where(l => l.Count > 4).ToList();
+        }
+
         static Dictionary<string, List<Line>> Fitting(List<object> found, double seconds, double longer)
         {
             var copies = new Dictionary<string, List<Line>>();
