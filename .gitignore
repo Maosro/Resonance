@@ -1,0 +1,18 @@
+# Private: the encrypted Spotify sign-in
+spotify.dat
+
+# Lyrics saved on this PC (the words belong to their writers)
+lyrics/
+
+# Personal choices and the log, written by the app
+settings.ini
+*.log
+
+# Downloads: whisper.cpp and its speech model (over 500 MB), and kept or temporary sound
+speech/
+*.wav
+
+# Made by build.cmd
+*.exe
+*.pdb
+build-test.cmd
