@@ -37,6 +37,7 @@ namespace Resonance
         public float Fade;
         public uint[] SimTex, SimFbo; // two swapping sets of two textures, for scenes with a .sim.glsl
         public int SimW, SimH, Cur;
+        public uint LowTex, LowFbo; public int LowW, LowH; // the half-size picture of light mode
         public float MouseX, MouseY, VelX, VelY, MouseOn;
         public readonly float[] Pressed = new float[3]; // light left on a button after a click
         public float Aspect { get { return Bounds.Width / (float)Bounds.Height; } }
@@ -147,7 +148,7 @@ namespace Resonance
                 double now = clock.Elapsed.TotalSeconds;
                 if (now < next) { Thread.Sleep(Math.Max(1, (int)((next - now) * 1000 - 0.5))); continue; }
                 if (Paused) { foreach (var v in views) { v.Drag = -1; v.VolDrag = false; } wasDown = true; last = now; Thread.Sleep(30); continue; }
-                next = Math.Max(next + 1.0 / cfg.Fps, now - 0.05);
+                next = Math.Max(next + 1.0 / cfg.Rate, now - 0.05);
                 float dt = (float)Math.Min(0.1, now - last); last = now;
 
                 if (now > coverAt)
@@ -345,7 +346,7 @@ namespace Resonance
             try
             {
                 string common = File.ReadAllText(PathOf("common"));
-                uint p = GL.Program(common + "\n#define DISPLAY\n#line 1\n" + File.ReadAllText(PathOf(s.Name)) + "\n" + (s.Name == "overlay" ? "" : Tail), s.Name), sim = 0;
+                uint p = GL.Program(common + "\n#define DISPLAY\n#line 1\n" + File.ReadAllText(PathOf(s.Name)) + "\n" + (s.Name == "overlay" || s.Name == "light" ? "" : Tail), s.Name), sim = 0;
                 if (File.Exists(PathOf(s.Name + ".sim"))) sim = GL.Program(common + "\n#line 1\n" + File.ReadAllText(PathOf(s.Name + ".sim")), s.Name + ".sim");
                 if (s.Prog != 0) GL.DeleteProgram(s.Prog);
                 if (s.Sim != 0) GL.DeleteProgram(s.Sim);
@@ -363,10 +364,12 @@ namespace Resonance
 
         void MakeSim(View v, int w, int h)
         {
-            v.SimW = w; v.SimH = h; v.SimTex = new uint[4]; v.SimFbo = new uint[2];
+            if (v.SimTex != null) foreach (var old in v.SimTex) { uint t = old; GL.glDeleteTextures(1, ref t); }
+            bool first = v.SimFbo == null; if (first) v.SimFbo = new uint[2];
+            v.SimW = w; v.SimH = h; v.SimTex = new uint[4]; v.Cur = 0;
             for (int i = 0; i < 2; i++)
             {
-                GL.GenFramebuffers(1, out v.SimFbo[i]);
+                if (first) GL.GenFramebuffers(1, out v.SimFbo[i]);
                 GL.BindFramebuffer(FB, v.SimFbo[i]);
                 for (int j = 0; j < 2; j++)
                 {
@@ -377,6 +380,15 @@ namespace Resonance
                 GL.DrawBuffers(2, new uint[] { 0x8CE0, 0x8CE1 });
                 GL.glClearColor(0, 0, 0, 0); GL.glClear(0x4000);
             }
+        }
+
+        void MakeLow(View v, int w, int h)
+        {
+            if (v.LowFbo == 0) { GL.GenFramebuffers(1, out v.LowFbo); v.LowTex = GL.Texture(false); }
+            v.LowW = w; v.LowH = h;
+            GL.ActiveTexture(0x84C0); GL.glBindTexture(TEX, v.LowTex);
+            GL.glTexImage2D(TEX, 0, 0x8058, w, h, 0, RGBA, 0x1401, IntPtr.Zero);
+            GL.BindFramebuffer(FB, v.LowFbo); GL.FramebufferTexture2D(FB, 0x8CE0, TEX, v.LowTex, 0);
         }
 
         void Uniforms(Scene s, uint p, View v, int w, int h, float dt)
@@ -412,7 +424,8 @@ namespace Resonance
             if (v.Scene != want) { v.Fade -= dt * 3; if (v.Fade <= 0) { v.Fade = 0; v.Scene = want; } }
             else v.Fade = Math.Min(1, v.Fade + dt * 1.5f);
 
-            var s = GetScene(v.Scene);
+            var s = GetScene(v.Scene); var enlarge = cfg.Light ? GetScene("light") : null;
+            bool light = enlarge != null && enlarge.Prog != 0;
             if (s.Prog == 0)
             {
                 GL.BindFramebuffer(FB, target);
@@ -421,10 +434,11 @@ namespace Resonance
             }
             if (s.Sim != 0)
             {
-                if (v.SimTex == null) MakeSim(v, 600 * w / h, 600);
+                int high = light ? 360 : 600;
+                if (v.SimTex == null || v.SimH != high) MakeSim(v, high * w / h, high);
                 Uniforms(s, s.Sim, v, v.SimW, v.SimH, Math.Min(dt, 1 / 30f));
                 GL.glViewport(0, 0, v.SimW, v.SimH);
-                const int Passes = 27; // move, measure, 24 rounds of pressure, apply
+                int Passes = light ? 17 : 27; // move, measure, 24 rounds of pressure (14 are enough for a smaller picture), apply
                 for (int i = 0; i < Passes; i++)
                 {
                     int nxt = 1 - v.Cur;
@@ -435,7 +449,20 @@ namespace Resonance
                     v.Cur = nxt;
                 }
             }
+            if (light)
+            {
+                // The scene at half size, without the title; then enlarged, with it
+                int lw = (w + 1) / 2, lh = (h + 1) / 2;
+                if (v.LowW != lw || v.LowH != lh) MakeLow(v, lw, lh);
+                Uniforms(s, s.Prog, v, lw, lh, dt);
+                GL.Uniform1f(s.Loc(s.Prog, "uTextMix"), 0); GL.Uniform1f(s.Loc(s.Prog, "uFade"), 1);
+                GL.BindFramebuffer(FB, v.LowFbo);
+                GL.glViewport(0, 0, lw, lh);
+                GL.glRects(-1, -1, 1, 1);
+                s = enlarge;
+            }
             Uniforms(s, s.Prog, v, w, h, dt);
+            if (light) Bind(s, s.Prog, 4, "uSimA", v.LowTex);
             GL.BindFramebuffer(FB, target);
             GL.glViewport(0, 0, w, h);
             GL.glRects(-1, -1, 1, 1);
@@ -480,6 +507,7 @@ namespace Resonance
             Uniforms(s, p, v, w, h, dt);
             Bind(s, p, 4, "uLyric", texLyric); Bind(s, p, 5, "uRows", texRows);
             GL.Uniform1f(s.Loc(p, "uLyricOn"), ly ? lyricMix : 0); GL.Uniform1f(s.Loc(p, "uWord"), card != null ? since / card.Reveal : 0);
+            GL.Uniform1f(s.Loc(p, "uGlowSteps"), cfg.Light ? 8 : 24);
             GL.Uniform1f(s.Loc(p, "uSince"), since); GL.Uniform1f(s.Loc(p, "uLeft"), lyricOn ? left : 0);
             GL.Uniform2f(s.Loc(p, "uLyricAt"), qu ? -0.24f * v.Aspect / 1.778f : 0, qu ? 0.225f : 0.05f);
             GL.Uniform1f(s.Loc(p, "uLyricSize"), qu ? 0.86f : 0.94f);

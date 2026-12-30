@@ -1,6 +1,7 @@
 // Drawn over the scene on the monitors that show lyrics or the queue. Output is colour with see-through (premultiplied).
 
 uniform sampler2D uLyric, uRows;
+uniform float uGlowSteps;                      // samples for the glow of new words; fewer in light mode
 uniform float uLyricOn, uWord, uSince, uLeft;   // word progress 0..1, seconds since the line began and until it ends
 uniform vec2 uLyricAt;
 uniform float uLyricSize, uRowLit[6];          // rows of the queue light up under the mouse
@@ -53,12 +54,13 @@ vec4 lyric(vec2 p) {
     // A new word lands in full colour with a glow around it, then settles to white. Kicks tint all the words a little.
     float glow = 0.0;
     for (int i = 0; i < 24; i++) {
-        float an = float(i) * 2.39996, r = 0.0022 * sqrt(float(i) + 0.5);
+        if (float(i) >= uGlowSteps) break;
+        float an = float(i) * 2.39996, r = 0.0022 * sqrt((float(i) + 0.5) * 24.0 / uGlowSteps);
         vec4 g = texture(uLyric, uv + vec2(cos(an), sin(an) * 2.24) * r);
         float ga = (uWord - g.r) * uReveal;
         glow += g.a * smoothstep(0.0, 0.10, ga) * exp(-max(ga - 0.135, 0.0) * 2.44);
     }
-    glow = min(glow / 24.0 * 1.3, 1.0) * gone * 0.75;
+    glow = min(glow / uGlowSteps * 1.3, 1.0) * gone * 0.75;
     o = over(vec4(hot * glow, glow * 0.7), o);
     float flash = exp(-max(age - 0.135, 0.0) * 1.89);
     vec3 ink = mix(vec3(0.97), hot, clamp(max(flash, 0.40 * kick), 0.0, 1.0));
@@ -86,6 +88,7 @@ vec4 queue(vec2 p) {
         float a = smoothstep(px, -px, r - R);
         res = over(vec4(art * a, a), res);
     }
+    if (r < R + 0.25) { // further out nothing of these can be seen
     // The time, low on the ball; a little bigger while moving through the song
     vec2 tq = (p - c - vec2(0.0, -0.092)) / (1.0 + 0.28 * uKnob);
     float dark = 0.62 * exp(-dot(tq * vec2(11.0, 26.0), tq * vec2(11.0, 26.0))) * smoothstep(R, R - 0.02, r);
@@ -103,8 +106,10 @@ vec4 queue(vec2 p) {
     float kg = exp(-max(kd - kr, 0.0) * 110.0) * (0.35 + 0.45 * uKnob), ka = smoothstep(px, -px, kd - kr);
     res = over(vec4(mix(uC3, vec3(1), 0.3) * kg, kg * 0.6), res);
     res = over(vec4(vec3(ka), ka), res);
+    }
 
     // Songs fan out to the left. Each row leans away from the next, so long titles never meet.
+    if (p.x < c.x - 0.82 || p.y > c.y + 0.50) return res; // beyond the longest row
     for (int i = 0; i < 6; i++) {
         float n = float(i) + uShift;
         if (float(i) >= uCount || n > 6.0) continue;
@@ -137,6 +142,7 @@ float bar(vec2 q, vec2 b) { vec2 d = abs(q) - b; return length(max(d, 0.0)) + mi
 // Previous, play or pause, next: soft rounded shapes, faint until the mouse comes close
 vec4 buttons(vec2 p) {
     vec4 res = vec4(0);
+    if (abs(p.y - uButtons.y) > 0.12 || p.x > uButtons.x + 2.0 * uButtons.z + 0.12) return res; // too far to see any of it
     float px = 1.1 / uRes.y;
     for (int i = 0; i < 3; i++) {
         vec2 c = uButtons.xy + vec2(uButtons.z * float(i), 0.0), q = p - c;
@@ -172,6 +178,7 @@ float arc(vec2 q, float r, float w) {
 // Volume: a speaker to click for mute, and a track to drag
 vec4 volume(vec2 p) {
     float px = 1.1 / uRes.y, lit = uVolLit, y = uButtons.y;
+    if (abs(p.y - y) > 0.12 || p.x < uVolAt.x - 0.14 || p.x > uVolAt.y + uVolAt.z + 0.20) return vec4(0);
     vec3 hot = vivid(uC2);
     vec2 q = p - vec2(uVolAt.x, y);
     float d = min(bar(q + vec2(0.0098, 0), vec2(0.0030, 0.0036)) - 0.0018, tri(vec2(-(q.x + 0.0012), q.y), 0.0088) - 0.0024);

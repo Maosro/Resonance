@@ -28,7 +28,7 @@ namespace Resonance
         static string FilePath { get { return Path.Combine(Dir, "settings.ini"); } }
         readonly Dictionary<string, string> kv = new Dictionary<string, string>();
         public volatile string Colors; public volatile int Fps; public volatile float Sensitivity;
-        public volatile bool ShowTitle, PauseCovered, HideIcons, Listen;
+        public volatile bool ShowTitle, PauseCovered, HideIcons, Listen, Light;
         public volatile string Lettering; public volatile float LyricDelay; // seconds
         public volatile int QueueOn, LyricsOn, ButtonsOn; // monitor number counted from 0, or -1 for off
         public bool ReadOnly;
@@ -68,9 +68,12 @@ namespace Resonance
             int m; QueueOn = int.TryParse(Get("queue", "1"), out m) ? m : 1; LyricsOn = int.TryParse(Get("lyrics", "1"), out m) ? m : 1;
             ButtonsOn = int.TryParse(Get("buttons", "1"), out m) ? m : 1; Lettering = Get("lettering", "Panton");
             float ld; LyricDelay = float.TryParse(Get("lyricdelay", "-0.3"), NumberStyles.Float, CultureInfo.InvariantCulture, out ld) ? ld : -0.3f;
+            Light = Get("light", "0") == "1";
             HideIcons = Get("hideicons", "1") == "1"; Listen = Get("listen", "1") == "1";
             ShowTitle = Get("title", "1") == "1"; PauseCovered = Get("pause", "1") == "1";
         }
+        public const int LightFps = 30;
+        public int Rate { get { return Light ? Math.Min(Fps, LightFps) : Fps; } } // frames a second
         string Get(string k, string d) { string v; return kv.TryGetValue(k, out v) && v != "" ? v : d; }
 
         public string SceneFor(int i) { lock (kv) return Get("scene" + i, Defaults[i % Defaults.Length]); }
@@ -84,7 +87,7 @@ namespace Resonance
                 kv["colors"] = Colors; kv["fps"] = Fps.ToString(); kv["sensitivity"] = Sensitivity.ToString(CultureInfo.InvariantCulture);
                 kv["buttons"] = ButtonsOn.ToString(); kv["lettering"] = Lettering; kv["lyricdelay"] = LyricDelay.ToString(CultureInfo.InvariantCulture);
                 kv["queue"] = QueueOn.ToString(); kv["lyrics"] = LyricsOn.ToString(); kv["hideicons"] = HideIcons ? "1" : "0"; kv["listen"] = Listen ? "1" : "0";
-                kv["title"] = ShowTitle ? "1" : "0"; kv["pause"] = PauseCovered ? "1" : "0";
+                kv["light"] = Light ? "1" : "0"; kv["title"] = ShowTitle ? "1" : "0"; kv["pause"] = PauseCovered ? "1" : "0";
                 try { File.WriteAllLines(FilePath, kv.Select(p => p.Key + "=" + p.Value)); } catch (Exception e) { Log.Write("Could not save settings: " + e.Message); }
             }
         }
@@ -92,7 +95,7 @@ namespace Resonance
         public static string[] SceneNames()
         {
             return Directory.GetFiles(Path.Combine(Dir, "scenes"), "*.glsl").Select(Path.GetFileNameWithoutExtension)
-                .Where(n => n != "common" && n != "overlay" && !n.EndsWith(".sim")).OrderBy(n => n).ToArray();
+                .Where(n => n != "common" && n != "overlay" && n != "light" && !n.EndsWith(".sim")).OrderBy(n => n).ToArray();
         }
     }
 
@@ -285,9 +288,10 @@ namespace Resonance
             foreach (var x in new[] { new { N = "Gentle", V = 0.65f }, new { N = "Normal", V = 1f }, new { N = "Strong", V = 1.35f } })
             { float val = x.V; sens.DropDownItems.Add(Item(x.N, Math.Abs(cfg.Sensitivity - val) < 0.01f, () => cfg.Sensitivity = val)); }
             menu.Items.Add(sens);
-            var fps = new ToolStripMenuItem("Frame rate");
+            var fps = new ToolStripMenuItem("Frame rate" + (cfg.Light ? "  (at most " + Settings.LightFps + " in light mode)" : ""));
             foreach (int f in new[] { 30, 60, 90, 144 }) { int val = f; fps.DropDownItems.Add(Item(f + " fps", cfg.Fps == f, () => cfg.Fps = val)); }
             menu.Items.Add(fps);
+            menu.Items.Add(Item("Light mode, for weaker PCs", cfg.Light, () => cfg.Light = !cfg.Light));
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(Item("Show song title", cfg.ShowTitle, () => cfg.ShowTitle = !cfg.ShowTitle));
             menu.Items.Add(Item("Hide icons unless the mouse is on the left", cfg.HideIcons, () => cfg.HideIcons = !cfg.HideIcons));

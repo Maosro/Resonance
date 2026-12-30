@@ -63,11 +63,8 @@ vec3 clicks(vec2 p) {
     return r;
 }
 
-vec3 finish(vec3 c, vec2 p) {
-    c *= 1.0 - 0.38 * smoothstep(0.45, 1.05, length(p * vec2(0.85, 1.0)));
-    c = 1.0 - exp(-max(c, 0.0) * 1.35);
-
-    // Song title, bottom centre: clear of the taskbar and of icons kept at the sides.
+// Song title, bottom centre: clear of the taskbar and of icons kept at the sides.
+vec3 title(vec3 c, vec2 p) {
     vec2 size = uTextSize / 1440.0;
     vec2 q = p - vec2(-0.5 * size.x, -0.5 + 0.068);
     vec2 uv = vec2(q.x / size.x, 1.0 - q.y / size.y);
@@ -75,6 +72,13 @@ vec3 finish(vec3 c, vec2 p) {
         c *= 1.0 - 0.35 * uTextMix * smoothstep(0.5, 0.15, abs(uv.x - 0.5)) * pow(sin(uv.y * PI), 2.0);
         c = mix(c, vec3(0.97), texture(uText, uv).a * uTextMix * 0.9);
     }
+    return c;
+}
+
+vec3 finish(vec3 c, vec2 p) {
+    c *= 1.0 - 0.38 * smoothstep(0.45, 1.05, length(p * vec2(0.85, 1.0)));
+    c = 1.0 - exp(-max(c, 0.0) * 1.35);
+    c = title(c, p);
     c += (hash(gl_FragCoord.xy + fract(uTime) * 61.0) - 0.5) / 160.0; // hides banding in dark gradients
     return c * uFade;
 }

@@ -36,6 +36,7 @@ If another program uses the menu shortcut, the first free one of Ctrl+Alt+M, W o
 - It hears your default output device. Music sent to a phone or speaker with Spotify Connect makes no sound on the PC, so nothing moves.
 - Song title and cover come from Windows' own media controls. For songs with missing or weak lyric timing, only Spotify's own sound is kept while the song plays; it is deleted once the lyrics are timed and never leaves the PC. While a game is open the timing waits, and up to 30 songs are kept until it has ended; closing Resonance deletes them. No other sound is recorded. With lyrics on, the song's title, artist, album and length are sent to lrclib.net.
 - A monitor stops drawing while windows cover it completely.
+- **Light mode**, in the menu, is for weaker PCs: scenes are drawn at half size and enlarged, at no more than 30 frames a second. Lyrics, the queue and the buttons stay sharp.
 - Settings are in `settings.ini`; problems are written to `resonance.log`.
 
 ## Make your own scene
