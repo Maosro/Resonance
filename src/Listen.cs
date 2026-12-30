@@ -10,6 +10,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Web.Script.Serialization;
+using Microsoft.Win32;
 
 namespace Resonance
 {
@@ -186,6 +187,40 @@ namespace Resonance
         }
     }
 
+    /// <summary>Whether a game is open, also when it is not in front. Windows keeps its own list of the games on this PC.</summary>
+    static class Games
+    {
+        [DllImport("shell32.dll")] static extern int SHQueryUserNotificationState(out int state);
+        static HashSet<string> names; static int readAt;
+
+        static HashSet<string> Names()
+        {
+            if (names != null && Environment.TickCount - readAt < 60000) return names;
+            var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            using (var all = Registry.CurrentUser.OpenSubKey(@"System\GameConfigStore\Children"))
+                if (all != null) foreach (var n in all.GetSubKeyNames()) using (var k = all.OpenSubKey(n))
+                {
+                    var path = k == null ? null : k.GetValue("MatchedExeFullPath") as string;
+                    if (!string.IsNullOrEmpty(path)) found.Add(Path.GetFileNameWithoutExtension(path));
+                }
+            found.Remove("Resonance"); // Windows takes this program for a game too
+            readAt = Environment.TickCount;
+            return names = found;
+        }
+
+        public static bool Open
+        {
+            get
+            {
+                int state; if (SHQueryUserNotificationState(out state) == 0 && state == 3) return true; // something has the whole screen to itself
+                bool open = false;
+                foreach (var p in Process.GetProcesses()) using (p)
+                    try { if (!open && Names().Contains(p.ProcessName) && p.MainWindowHandle != IntPtr.Zero) open = true; } catch { }
+                return open;
+            }
+        }
+    }
+
     /// <summary>
     /// For songs without timed lyrics, or with weak timing: hears the song once, works out when every word is sung with a speech model on this PC,
     /// and keeps the result in the lyrics folder. The sound is deleted afterwards and never leaves the PC.
@@ -193,7 +228,8 @@ namespace Resonance
     class Listener
     {
         static readonly string Speech = Path.Combine(Settings.Dir, "speech"), Exe = Path.Combine(Speech, @"program\Release\whisper-cli.exe"),
-            Model = Path.Combine(Speech, "ggml-large-v3-turbo-q5_0.bin"), Work = Path.Combine(Speech, "work");
+            Model = Path.Combine(Speech, "ggml-large-v3-turbo-q5_0.bin"), Work = Path.Combine(Speech, "work"), Waiting = Path.Combine(Speech, "waiting");
+        const int Most = 30; // songs that wait for a game to end, about 8 MB each
         public static bool Installed { get { return File.Exists(Exe) && File.Exists(Model); } }
 
         readonly NowPlaying np; readonly Settings cfg; readonly Lyrics lyrics;
@@ -206,20 +242,43 @@ namespace Resonance
         public void Start()
         {
             if (!Installed) return;
-            Clean();
+            Clean(Work); Clean(Waiting);
             var t = new Thread(Hear) { IsBackground = true, Name = "listener" }; t.SetApartmentState(ApartmentState.MTA); t.Start();
             new Thread(Jobs) { IsBackground = true, Name = "lyric timing", Priority = ThreadPriority.BelowNormal }.Start();
+            new Thread(Watch) { IsBackground = true, Name = "games" }.Start();
         }
-        public void Stop() { stop = true; var p = running; try { if (p != null && !p.HasExited) { p.Kill(); p.WaitForExit(2000); } } catch { } Clean(); }
-        static void Clean() { try { if (Directory.Exists(Work)) foreach (var f in Directory.GetFiles(Work)) File.Delete(f); } catch { } }
+        public void Stop() { stop = true; var p = running; try { if (p != null && !p.HasExited) { p.Kill(); p.WaitForExit(2000); } } catch { } Clean(Work); Clean(Waiting); }
+        static void Clean(string folder) { try { if (Directory.Exists(folder)) foreach (var f in Directory.GetFiles(folder)) File.Delete(f); } catch { } }
+
+        // Timing a song takes a third of the processor for a while, so it waits until no game has been open for half a minute.
+        const int Rest = 30000;
+        volatile bool cut; // the song being timed was stopped for a game
+        int gameAt; bool gamed;
+        bool Gaming() { if (Games.Open) { gameAt = Environment.TickCount; gamed = true; } return gamed && Environment.TickCount - gameAt < Rest; }
 
         void Jobs()
         {
+            bool told = false;
             while (!stop)
             {
-                Action a = null; lock (jobs) if (jobs.Count > 0) a = jobs.Dequeue();
+                Action a = null; lock (jobs) if (jobs.Count > 0) a = jobs.Peek();
                 if (a == null) { Thread.Sleep(300); continue; }
-                try { a(); } catch (Exception e) { if (!stop) Log.Write("Listening: " + e.Message); }
+                if (Gaming()) { if (!told) Log.Write("Listening: a game is open, songs are timed after it"); told = true; Thread.Sleep(2000); continue; }
+                if (told) Log.Write("Listening: no game is open any more, " + jobs.Count + " to time"); told = false;
+                cut = false;
+                try { a(); } catch (Exception e) { if (!stop && !cut) Log.Write("Listening: " + e.Message); }
+                if (cut) continue; // it stays first in line
+                lock (jobs) jobs.Dequeue();
+            }
+        }
+
+        void Watch()
+        {
+            while (!stop)
+            {
+                Thread.Sleep(2000);
+                var p = running; if (p == null || cut || !Games.Open) continue;
+                try { cut = true; p.Kill(); } catch { cut = false; } // it had just finished
             }
         }
 
@@ -291,7 +350,13 @@ namespace Resonance
                 k.Break(); partly.Add(k); if (partly.Count > 3) partly.RemoveAt(0);
                 return;
             }
+            lock (jobs) if (jobs.Count >= Most) { Log.Write("Listening: enough songs are waiting, this one is for another time"); return; }
             tried.Add(key);
+            // Kept on disk, not in memory: with a game open it may have to wait for hours
+            Directory.CreateDirectory(Waiting);
+            string kept = Path.Combine(Waiting, Guid.NewGuid().ToString("N") + ".wav");
+            if (!k.Write(kept)) { Log.Write("Listening: the player was silent"); return; }
+            k.Pcm = null;
             var guide = lyrics.Guide(key);
             lock (jobs) jobs.Enqueue(() =>
             {
@@ -299,8 +364,7 @@ namespace Resonance
                 string wav = Path.Combine(Work, "song.wav");
                 try
                 {
-                    if (!k.Write(wav)) { Log.Write("Listening: the player was silent"); return; }
-                    k.Pcm = null;
+                    File.Copy(kept, wav, true);
                     string keep = Path.Combine(Speech, "keep.txt"); // only when the user asked for it: keeps the sound of one song, to work on its timing
                     if (File.Exists(keep) && File.ReadAllText(keep).Trim() == k.Song.Title) { File.Copy(wav, Path.Combine(Speech, "kept.wav"), true); File.Delete(keep); }
                     int began = Environment.TickCount;
@@ -339,7 +403,7 @@ namespace Resonance
                     if (!Lyrics.Save(k.Song, lines, match, guessed > 8)) Log.Write("Listening: the earlier timing was better and is kept");
                     lyrics.Look(key);
                 }
-                finally { running = null; Clean(); }
+                finally { running = null; Clean(Work); if (!cut) try { File.Delete(kept); } catch { } }
             });
         }
         /// <summary>
